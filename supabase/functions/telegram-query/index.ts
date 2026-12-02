@@ -527,6 +527,17 @@ async function downloadVoice(fileId: string): Promise<{ b64: string; mime: strin
   return { b64: btoa(bin), mime: "audio/ogg" };
 }
 
+const SAVE_HINT =
+  "📥 That looks like something to save. I only search your second brain, so nothing was saved.\n" +
+  "Send it to your capture bot instead and it'll be in Tonidex after the next Monday sync.";
+
+// Any message with a link (a shared TikTok, tweet, article...) is treated as a capture. App share
+// sheets wrap links in filler text ("Check out this video! #fyp"), and searching by URL isn't
+// supported here anyway: the planner works on words, so a link only ever produced an empty search.
+function looksLikeCapture(text: string): boolean {
+  return /https?:\/\/\S+|\b[a-z0-9-]+\.(?:com|co|net|org|io|me|ly|be|tv)\/\S+/i.test(text);
+}
+
 async function handleMessage(msg: any) {
   if (String(msg.from?.id ?? "") !== ALLOWED_USER_ID) return; // silently ignore anyone else
   const chatId: number = msg.chat.id;
@@ -543,8 +554,16 @@ async function handleMessage(msg: any) {
       return void (await runPlan(chatId, plan));
     }
 
+    // This bot only searches. Photos, videos, files and bare links are almost always meant as captures,
+    // so point to the capture bot instead of running a search that saves nothing.
+    if (msg.photo || msg.video || msg.document || msg.animation) {
+      return void (await sendText(chatId, SAVE_HINT, { replyTo: msg.message_id }));
+    }
+
     const text: string = typeof msg.text === "string" ? msg.text.trim() : "";
     if (!text) return void (await sendText(chatId, "I take text or voice — try “nature pics from hard pics”, or /help."));
+
+    if (looksLikeCapture(text)) return void (await sendText(chatId, SAVE_HINT, { replyTo: msg.message_id }));
 
     const cmd = text.match(/^\/(\w+)(?:@\w+)?\s*([\s\S]*)$/);
     if (cmd) {
