@@ -1,11 +1,24 @@
 # Portfolio — Current State
 
-**Last updated:** 2026-11-24 · **Branch:** `main` · Newest dated section first; each section says when it was verified.
+**Last updated:** 2026-12-09 · **Branch:** `main` · Newest dated section first; each section says when it was verified.
 
 Everything marked ✅ below was verified on this date directly against the Supabase project (`dmlwcrbjetpgqacblvqp`), the deployed edge-function list, the GitHub Actions tab and the working copy. Claims carried over from the previous version without re-checking are marked *(carried forward)*.
 
 Companion doc: `system_atlas.md` (repo root) — the same system from the Layer 1 / pipeline side, with verification queries. This doc is the Layer 2 / site-and-repo view. Don't duplicate between them. **Every script in `scripts/`, what it does, when it runs, and the common run orders (new X bookmarks, new IG/TikTok export) are in `system_atlas.md` §4 "Scripts".**
 
+
+## 2026-12-07: Refine, an MDR-style sorting screen (local page, backend live) ✅
+
+`/refine` (`refine/index.html`, live at toniesan.com/refine since 2026-12-09). Styled after the Severance MDR terminal (no Lumon branding). One save at a time: find the twitching numbers, open the file, drop it into **albums** (existing folders), **feelings** (new `refine_feeling` list, add more on the page) and/or **projects** (project and venture nodes), and optionally talk over it (live transcript in Chrome plus the audio).
+- **Piles:** Unfiled (saves in catch-all folders: TikTok saves, Instagram saves, Instagram see more), Dropped (the 271 `triaged_out` TikToks), All. Never the Instagram self-chat.
+- **Backend:** migration `20261207000100_refine.sql` (tables `refine_feeling`, `refinement`; private bucket `refine-audio`; service-role functions `refine_queue`, `refine_bins`, `refine_apply`) and edge function `tonidex-refine` (signed-in user only). Both applied/deployed.
+- **What a choice does:** every pick is a `refinement` row (with the transcript and audio path). Album: moves the save out of its catch-all folder. Project: edge save → project, `rel = 'refined_into'`, `origin = 'refine'`. Any pick on a dropped TikTok sets `video_route = 'pending'`, so the next `watch_videos.py` run watches it and it syncs into the graph. Undo (U) puts everything back.
+- **Re-embedding:** `embed_nodes.py` now prefixes "Toni's take" (picks and what was said) to the embedded text. `embed_nodes.py --refined` re-embeds nodes refined since their last embedding (not yet in the weekly workflow).
+- **For this tab (default on each file):** suggestions from keyword rules on the save and on Toni's note (London venue → Places to go, piano → Timikeys, food, art, flowers, running), the folders of the save's nearest filed neighbours, projects close in meaning, and feelings given to similar saves. Typing or talking re-ranks it; a note of 3+ words is embedded (one Gemini embedding call) and blended in. Migration `20261207000200_refine_suggest.sql`: `refine_album` (Toni-made albums, seeded "Places to go") and `refine_suggest(inbox_id, note_vec)`.
+- **Keeps your place:** the current video, the ← history and the next few are saved in this browser (`localStorage` `refine-state`); → also adds the save to the **LATER** pile (`refine-later`), which you can work through later. Restoring uses the `items` action / `refine_items(ids)`. **When editing the page, bump `const BUILD`:** open pages check every 30 s and reload themselves (at once if idle, otherwise when you move on), landing on the same video.
+- **Phone (2026-12-09):** the same page works as an iPhone home-screen app (`refine/manifest.webmanifest`, `refine/icons/`, Apple meta tags). Under 760px wide: the file stays open, swipe left = later / right = back, a bottom bar has ← SKIP UNDO LATER REFINE, bins scroll sideways, TikToks open in the TikTok app, and Return only closes the keyboard. iOS may refuse live speech-to-text in home-screen mode; the audio still records and saves. Desktop is unchanged. Live at toniesan.com/refine: open it in Safari, Share, Add to Home Screen.
+- **Machine read box** on each file: when it was tagged, themes, concepts, tags, or "not in the graph" for dropped TikToks.
+- **TikTok** blocks its embeds in this browser, so TikToks open in a side window (W) that follows each new file. Instagram embeds play inline.
 
 ## 2026-11-24: new projects, case studies and card thumbnails ✅
 

@@ -15,6 +15,11 @@ way through you can just run it again.
 
   python scripts/embed_nodes.py --limit 20     # try a small batch first
   python scripts/embed_nodes.py                # everything left
+  python scripts/embed_nodes.py --refined      # redo saves Toni refined since their last embedding
+
+Refine (2026-12-07): what Toni said and picked on /refine (the `refinement`
+table: albums, feelings, projects, voice transcript) is added to the text, so
+his own read of a save shapes where it sits in meaning search.
 
 Needs the current SDK, not the retired one:
     pip install google-genai
@@ -52,11 +57,57 @@ def text_for(row: dict) -> str:
     return "\n".join(p for p in parts if p).strip()[:MAX_CHARS]
 
 
+def refine_notes(sb: Client, node_ids: list[int]) -> dict[int, str]:
+    """Toni's own read of each save, from /refine. Skips are ignored."""
+    out: dict[int, list[str]] = {}
+    for i in range(0, len(node_ids), 200):
+        rows = (sb.table("refinement").select("node_id, target_type, target_label, transcript")
+                .in_("node_id", node_ids[i:i + 200]).neq("target_type", "skip").order("id").execute().data)
+        for r in rows:
+            bits = out.setdefault(r["node_id"], [])
+            if r.get("target_label"):
+                bits.append(f"{r['target_type']}: {r['target_label']}")
+            if r.get("transcript"):
+                bits.append(f"Toni said: {r['transcript']}")
+    return {k: "Toni's take. " + "; ".join(v) for k, v in out.items() if v}
+
+
+def with_notes(rows: list[dict], notes: dict[int, str]) -> list[str]:
+    texts = []
+    for r in rows:
+        base, note = text_for(r), notes.get(r["id"], "")
+        texts.append((note + "\n" + base)[:MAX_CHARS] if note else base)
+    return texts
+
+
+def refined_ids(sb: Client) -> list[int]:
+    """Nodes with a refinement newer than their embedding."""
+    latest: dict[int, str] = {}
+    off = 0
+    while True:
+        page = (sb.table("refinement").select("node_id, created_at").not_.is_("node_id", "null")
+                .neq("target_type", "skip").order("id").range(off, off + 999).execute().data)
+        for r in page:
+            latest[r["node_id"]] = max(latest.get(r["node_id"], ""), r["created_at"])
+        off += 1000
+        if len(page) < 1000:
+            break
+    ids = list(latest)
+    stale = []
+    for i in range(0, len(ids), 200):
+        for n in sb.table("node").select("id, embedded_at").in_("id", ids[i:i + 200]).execute().data:
+            if not n.get("embedded_at") or n["embedded_at"] < latest[n["id"]]:
+                stale.append(n["id"])
+    return stale
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=None, help="stop after this many rows")
     ap.add_argument("--reembed-images", action="store_true",
                     help="clear and redo embeddings for nodes with an image caption, so the caption counts (one-off, 2026-10-22)")
+    ap.add_argument("--refined", action="store_true",
+                    help="re-embed nodes refined on /refine since their last embedding (keeps the old vector until the new one lands)")
     args = ap.parse_args()
 
     sb: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
@@ -78,6 +129,25 @@ def main() -> None:
             sb.table("node").update({"embedding": None}).in_("id", ids[i:i + 200]).execute()
         print(f"Cleared {len(ids)} image embeddings so they are redone with their captions.")
 
+    if args.refined:
+        ids = refined_ids(sb)
+        print(f"{len(ids)} refined nodes to re-embed.")
+        for i in range(0, len(ids), BATCH):
+            if args.limit is not None and i >= args.limit:
+                break
+            rows = sb.table("node").select("id, kind, title, body, image_caption").in_("id", ids[i:i + BATCH]).execute().data
+            notes = refine_notes(sb, [r["id"] for r in rows])
+            for r, text in zip(rows, with_notes(rows, notes)):
+                resp = client.models.embed_content(model=MODEL, contents=[text], config=cfg)
+                vec = resp.embeddings[0].values
+                if len(vec) != DIMS:
+                    print(f"{RED}node {r['id']}: {len(vec)} dims, skipped{RESET}")
+                    continue
+                sb.table("node").update({"embedding": vec, "embedded_at": "now()"}).eq("id", r["id"]).execute()
+            print(f"{DIM}  {min(i + BATCH, len(ids))}/{len(ids)} re-embedded{RESET}")
+        print("Done.")
+        return
+
     total = sb.table("node").select("id", count="exact", head=True) \
         .is_("embedding", "null").execute().count or 0
     print(f"{total} rows need an embedding. Using {MODEL} at {DIMS} dimensions.\n")
@@ -97,6 +167,7 @@ def main() -> None:
                 sb.table("node").update({"embedded_at": "now()"}).eq("id", nid).execute()
             rows = [r for r in rows if text_for(r)]
 
+        notes = refine_notes(sb, [r["id"] for r in rows])
         i = 0
         while i < len(rows):
             if args.limit is not None and done >= args.limit:
@@ -107,7 +178,7 @@ def main() -> None:
             try:
                 resp = client.models.embed_content(
                     model=MODEL,
-                    contents=[text_for(r) for r in batch],
+                    contents=with_notes(batch, notes),
                     config=cfg,
                 )
                 vectors = [e.values for e in resp.embeddings]
