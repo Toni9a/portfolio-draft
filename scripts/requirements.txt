@@ -6,3 +6,4 @@ httpx>=0.27.0
 boto3>=1.34.0
 # google-generativeai is retired; generate_digest.py and
 # generate_questions.py still import it and need moving over.
+pillow>=11.0.0

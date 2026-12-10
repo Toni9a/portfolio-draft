@@ -50,10 +50,32 @@ MAX_CHARS = 8000
 DIM, RESET, RED = "\033[2m", "\033[0m", "\033[31m"
 
 
+def colour_words(c: dict | None) -> str:
+    """node.colors (measure_images.py) as words: 'Colours: mostly blue, some white; dark overall.'"""
+    if not c or not c.get("s"):
+        return ""
+    ranked = sorted(c["s"].items(), key=lambda kv: -kv[1])
+    main = [k for k, v in ranked if v >= .25]
+    some = [k for k, v in ranked if .1 <= v < .25]
+    if not main:
+        main = [ranked[0][0]]
+    l = c.get("l") or 0
+    tone = "dark overall" if l < .35 else "light overall" if l > .7 else "mid-tone"
+    out = "Colours: mostly " + ", ".join(main)
+    if some:
+        out += ", some " + ", ".join(some)
+    return out + f"; {tone}."
+
+
 def text_for(row: dict) -> str:
     """What gets embedded. Kind and title first, then the body, capped."""
-    # image_caption (Gemini's description of the picture) makes image bookmarks findable by what they show
-    parts = [row.get("kind") or "", row.get("title") or "", row.get("image_caption") or "", row.get("body") or ""]
+    # image_caption (what the picture shows), look (how it looks: palette, type, texture, layout, mood)
+    # and measured colours make image saves findable by subject AND by look.
+    parts = [row.get("kind") or "", row.get("clean_title") or "", row.get("title") or "",
+             f"Useful for: {row['useful_for']}" if row.get("useful_for") else "",
+             row.get("image_caption") or "",
+             f"Look: {row['look']}" if row.get("look") else "", colour_words(row.get("colors")),
+             row.get("body") or ""]
     return "\n".join(p for p in parts if p).strip()[:MAX_CHARS]
 
 
@@ -105,7 +127,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=None, help="stop after this many rows")
     ap.add_argument("--reembed-images", action="store_true",
-                    help="clear and redo embeddings for nodes with an image caption, so the caption counts (one-off, 2026-10-22)")
+                    help="clear and redo embeddings for image nodes (caption, look, colours), so the picture counts")
     ap.add_argument("--refined", action="store_true",
                     help="re-embed nodes refined on /refine since their last embedding (keeps the old vector until the new one lands)")
     args = ap.parse_args()
@@ -120,7 +142,8 @@ def main() -> None:
     if args.reembed_images:
         ids, off = [], 0
         while True:
-            page = (sb.table("node").select("id").not_.is_("image_caption", "null")
+            page = (sb.table("node").select("id")
+                    .or_("image_caption.not.is.null,look.not.is.null,colors.not.is.null")
                     .order("id").range(off, off + 999).execute().data)
             ids += [r["id"] for r in page]; off += 1000
             if len(page) < 1000:
@@ -135,7 +158,7 @@ def main() -> None:
         for i in range(0, len(ids), BATCH):
             if args.limit is not None and i >= args.limit:
                 break
-            rows = sb.table("node").select("id, kind, title, body, image_caption").in_("id", ids[i:i + BATCH]).execute().data
+            rows = sb.table("node").select("id, kind, title, body, image_caption, look, colors, clean_title, useful_for").in_("id", ids[i:i + BATCH]).execute().data
             notes = refine_notes(sb, [r["id"] for r in rows])
             for r, text in zip(rows, with_notes(rows, notes)):
                 resp = client.models.embed_content(model=MODEL, contents=[text], config=cfg)
@@ -155,7 +178,7 @@ def main() -> None:
     done, failed = 0, 0
     batch_size = BATCH
     while True:
-        rows = (sb.table("node").select("id, kind, title, body, image_caption")
+        rows = (sb.table("node").select("id, kind, title, body, image_caption, look, colors, clean_title, useful_for")
                 .is_("embedding", "null").limit(PAGE).execute().data)
         if not rows:
             break

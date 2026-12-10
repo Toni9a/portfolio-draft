@@ -562,12 +562,24 @@ MAX_GEMINI_SECONDS = 600  # Toni 2026-11-17: never audio-transcribe or watch vid
 MAX_FULL_TEXT = 8000
 
 
+URL_RE = re.compile(r"https?://\S+")
+# Telegram links that are videos the pass can watch (Toni 2026-12-09: send a reel to the bot
+# instead of re-importing Instagram).
+TELEGRAM_VIDEO_URL = re.compile(r"(instagram\.com/(reel|reels|p|tv)/|tiktok\.com/)", re.I)
+
+
 def row_item(row):
     url = row["url"]
     raw = row.get("raw_data") or {}
     if "tiktok.com/" in url:
-        platform, vid = "tiktok", re.search(r"/(\d{15,})", url).group(1)
+        m = re.search(r"/(\d{15,})", url)
+        # Share-sheet short links (vm.tiktok.com/ZN8…) carry no numeric id; yt-dlp follows the
+        # redirect, so the short code is only used to name the temp files.
+        vid = m.group(1) if m else "tt_" + re.sub(r"\W", "", url.split("?")[0].rstrip("/").split("/")[-1])
+        platform = "tiktok"
     else:
+        # Share-sheet links end in ?igsh=… / ?avpt=…; the id is the last path part.
+        url = ig_norm(url)
         platform, vid = "instagram", url.rstrip("/").split("/")[-1]
     collections = raw.get("collections") or ([raw["collection"]] if raw.get("collection") else [])
     return {"platform": platform, "video_id": vid, "url": url, "folder": row.get("folder") or "",
@@ -576,7 +588,13 @@ def row_item(row):
 
 
 def compose_full_text(row, caption, transcript, notes):
-    parts = [row.get("full_text") or caption or ""]
+    # Telegram link rows hold the message text, often just the URL: keep any words Toni
+    # typed with it, and add the caption.
+    typed = URL_RE.sub("", row.get("full_text") or "").strip()
+    if row.get("source") == "telegram_link":
+        parts = [f"Toni's note: {typed}" if typed else "", caption or ""]
+    else:
+        parts = [row.get("full_text") or caption or ""]
     if transcript:
         parts.append(f"Transcript:\n{transcript}")
     if notes:
@@ -644,6 +662,18 @@ def full_pass(args):
     work.mkdir(parents=True, exist_ok=True)
     rng = random.Random()
 
+    # Queue Instagram/TikTok links sent to the Telegram bot that have never been through the pass.
+    tg = sb.table("inbox").select("id,source,folder,url,title,full_text,author_handle,raw_data") \
+        .eq("source", "telegram_link").is_("video_route", "null").execute().data
+    tg = [r for r in tg if r.get("url") and TELEGRAM_VIDEO_URL.search(r["url"])]
+    if tg:
+        print(f"Queued {len(tg)} Telegram video link(s) for the pass"
+              + (" (plan only: not written)" if args.plan_only else ""))
+        if not args.plan_only:
+            for r in tg:
+                retry(lambda r=r: sb.table("inbox").update({"video_route": "pending"})
+                      .eq("id", r["id"]).execute())
+
     q = sb.table("inbox").select("id,source,folder,url,title,full_text,author_handle,raw_data") \
         .eq("video_route", "pending").order("source_created_at", desc=True)
     if args.source:
@@ -652,6 +682,10 @@ def full_pass(args):
         folders = [f.strip() for f in args.folder.split(",") if f.strip()]
         q = q.in_("folder", folders) if len(folders) > 1 else q.eq("folder", folders[0])
     rows = q.limit(args.limit).execute().data
+    if args.plan_only and tg:
+        seen = {r["id"] for r in rows}
+        rows += [r for r in tg if r["id"] not in seen
+                 and (not args.source or r["source"] == args.source)]
     # filed items first; unfiled TikToks go through triage as a batch
     rows.sort(key=lambda r: bool((r.get("raw_data") or {}).get("needs_triage")))
     mode = "PLAN ONLY (no Gemini, no writes)" if args.plan_only else \
@@ -817,7 +851,7 @@ def full_pass(args):
                 ft = compose_full_text(row, caption, transcript, notes)
                 if ft and ft != row.get("full_text"):
                     update["full_text"] = ft
-                if not row.get("title"):
+                if not row.get("title") or URL_RE.fullmatch((row.get("title") or "").strip()):
                     t = next((ln.strip() for ln in caption.splitlines() if ln.strip()), None) \
                         or (notes or {}).get("shown")
                     if t:

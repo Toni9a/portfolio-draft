@@ -88,8 +88,16 @@ subject worth filing, return empty lists.
 
 Saved text: {text}
 
+Also describe how it LOOKS, as a designer would ("look", 1-2 sentences, max ~45 words):
+start with the medium (photo, UI screenshot, illustration, poster, 3D render, video still),
+then palette in plain colour names, light/contrast, texture or finish (grainy, glossy,
+film grain, halftone, flat vector), typography if any (serif/sans/mono, weight, scale),
+layout (centred, grid, bento, full-bleed, whitespace) and mood. Subject in a few words only.
+And "style": 3 to 6 lowercase hyphenated visual-style tags, e.g. editorial-serif,
+pastel-gradient, dark-mode-ui, film-grain, swiss-grid, brutalist. Style only, not topic.
+
 Return ONLY a JSON object:
-{{"doors": [], "domains": [], "concepts": [], "entities": [], "caption": "one short factual sentence"}}"""
+{{"doors": [], "domains": [], "concepts": [], "entities": [], "caption": "one short factual sentence", "look": "", "style": []}}"""
 
 
 def slugify(s: str) -> str:
@@ -260,6 +268,10 @@ def main() -> None:
         entities = [slugify(e) for e in res.get("entities", [])[:4] if e]
         entities = [e for e in entities if e] + [slugify(u) for u in unknown]
         caption = " ".join((res.get("caption") or "").split())[:200]
+        look = " ".join((res.get("look") or "").split())[:400]
+        style = [slugify(t) for t in (res.get("style") or [])[:6] if t]
+        if look and style:
+            look += " Style: " + ", ".join(t for t in style if t) + "."
 
         label = " ".join((node.get("title") or "").split())[:70] or "(no text)"
         print(f"  {DIM}{n}/{len(nodes)}{RESET} {label}")
@@ -310,6 +322,8 @@ def main() -> None:
         if caption:
             # Saved since 2026-10-15. Before that the caption was only printed.
             upd.update({"image_caption": caption, "image_caption_source": MODEL})
+        if look:
+            upd.update({"look": look, "look_source": MODEL, "look_at": "now()"})
         sb.table("node").update(upd).eq("id", nid).execute()
         time.sleep(0.15)
 
